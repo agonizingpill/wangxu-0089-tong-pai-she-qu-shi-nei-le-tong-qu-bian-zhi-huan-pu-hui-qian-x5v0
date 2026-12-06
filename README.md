@@ -26,3 +26,16 @@ curl -fsS http://localhost:18668/health
 7. 19:10 补授权后由独立统筹签发本次换谱册。
 
 历史参照成对一致率以 Beta(1,1) 先验平滑，实时排序权重为 0.25+0.75×可靠度。对所有候选加权 Borda，确定性并列排序，保留票修订及数据摘要。声部枚举在 `scores.py`；总谱打印、授权最新状态和声部到位分别由 `prints.py`、`scores.py` 和 `partbooks.py` 控制。
+
+## 同晚多场配谱
+
+多个排练组同晚借同一批物理分谱册时，由 `domain/allocations.py` 与纯函数规划器 `domain/allocation_planner.py` 统一裁决，表结构见 `migrations/040_score_allocations.sql`。
+
+- **占谱口径**：物理分谱册按 `(版本, 声部)` 在 `part_copies` 登记（每个版本每个声部视为一本可外借的谱）。一场只有凑齐所选版本要求的全部声部、且这些谱当晚都还在库，才算占到谱；数据库唯一约束 `(copy_id, event_date)` 强制同一本谱同一晚只借给一场，`rehearsal_code` 唯一约束保证一场只配一次。
+- **目标与并列裁决**：先最大化能开练的场数。场数相同时，把每场各版本的加权 Borda 除以本场最高分，折到 `[0,1]` 同一尺度：先比各场归一化听分之和（顾各场总分），再比最大遗憾 `1 − 归一化中选听分`（顾离自己首选让得最远的那场）；仍并列用确定性签名兜底，结果与请求顺序无关、可复算。
+- **让位说明**：返回的 `decision.concessions` 写明每场让出了哪个首选版本、改接哪个版本，并在 `copy_beneficiaries` 逐本列出让出来的谱被哪一场、哪个版本拿走；`unserved` 区分被当晚更早批次借出阻塞（`blocked_by_earlier_lending`）与同批内冲突（`blocked_within_batch`）。
+- **整单事务**：提交以 `event_date` 加咨询锁串行裁决。任一场无法凑齐即整单退回（HTTP 409），本单一本谱都不占，仅留 `status='rejected'` 的批次留痕可查；全部可服务才落 `accepted` 批次、借出套（`allocation_sets`）和逐声明细（`allocation_lines`）。
+- **幂等与追溯**：单据按 `(event_date, 请求内容)` 生成 SHA-256 指纹，已接受单据重试时凭指纹取回原单（`outcome='replayed'`），不重复占谱；`GET /allocation-batches/{id}` 查单据与明细，`GET /part-copies/{copy_ref}/trail` 查每本谱各晚借给了哪场。
+
+接口：`POST /part-copies`（admin 登记分谱册）、`GET /part-copies`、`GET /part-copies/{copy_ref}/trail`、`POST /allocation-batches`（operator/admin 提交配谱单）、`GET /allocation-batches/{id}`、`GET /allocation-batches?event_date=…`。
+
